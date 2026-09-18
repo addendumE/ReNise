@@ -8,7 +8,7 @@
         "name": "(gdb) Launch",
         "type": "cppdbg",
         "request": "launch",
-        "program": "${workspaceFolder}/pc_build/renise",
+        "program": "${workspaceFolder}/pcbuild/renise",
         "args": [],
         "stopAtEntry": false,
         "cwd": "${fileDirname}",

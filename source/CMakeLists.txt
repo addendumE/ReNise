@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.4.3)
-# cmake ../source/ -DLVGL_DIR=/home/maurizio/repos/alwinner_D1/package/gui/littlevgl-8/lvgl -DUSE_SUNXIFB -DUSE_SDL
+# cmake ../source/ -DLVGL_DIR=/home/maurizio/repos/alwinner_D1/package/gui/littlevgl-8/lvgl  -DUSE_SDL=1
+# cmake ../source/ -DLVGL_DIR=/home/maurizio/Develop/alwinner_D1s/package/gui/littlevgl-8/lvgl  -DUSE_SDL=1
+
 project(renise C CXX)
 set(CMAKE_BUILD_TYPE Debug)
 
@@ -58,9 +60,20 @@ target_compile_definitions(lv_drivers PRIVATE
     LV_CONF_INCLUDE_SIMPLE
 )
 
-add_executable(renise
-    main.cpp
+# =========================
+# Source files
+# =========================
+file(GLOB_RECURSE APP_SOURCES
+    CONFIGURE_DEPENDS
+    ${CMAKE_SOURCE_DIR}/*.c
+    ${CMAKE_SOURCE_DIR}/*.cpp
+    ${CMAKE_SOURCE_DIR}/*.cc
 )
+
+add_executable(renise
+    ${APP_SOURCES}
+)
+
 
 if(USE_SDL)
     message(STATUS "USE_SDL = ON")
@@ -90,6 +103,7 @@ target_link_libraries(renise PRIVATE
     lvgl
     lv_drivers
     cdio
+    asound
 )
 if(USE_SDL)
     target_link_libraries(renise PRIVATE
