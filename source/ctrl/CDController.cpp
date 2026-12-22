@@ -73,7 +73,7 @@ bool CDController::playTrack(int track)
 {
     cdreader.playTrack(track);
     state_.status = Status::Playing;
-
+    return true;
 
 }
 

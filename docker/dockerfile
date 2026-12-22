@@ -48,7 +48,8 @@ RUN apt-get install -y \
     file \
     xz-utils \
     cpio \
-    rsync
+    rsync \
+    busybox
 
 # Librerie per applicazioni host 32 bit
 RUN apt-get install -y \

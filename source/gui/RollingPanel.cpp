@@ -1,29 +1,41 @@
-#include "Column.h"
+#include "RollingPanel.h"
 #include "CustomEvents.h"
 
 namespace Gui {
 
-Panel::Panel(lv_obj_t *parent, const std::string &title) :
+Panel::Panel(lv_obj_t *parent, const std::string &title, const std::string &icon) :
     mainContainer(nullptr),
-    lblTitle(nullptr)
+    lblTitle(nullptr),
+    imgIcon(nullptr)
 {
     mainContainer = lv_obj_create(parent);
     lv_obj_set_size(mainContainer,LV_PCT(100),LV_PCT(100));
-    lblTitle = lv_label_create(mainContainer);
-    lv_label_set_text(lblTitle,title.c_str());
     lv_obj_set_flex_grow(mainContainer, 0);
     lv_obj_set_style_pad_all(mainContainer,4,LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(mainContainer,lv_palette_darken(LV_PALETTE_GREY,4),LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(mainContainer,LV_OPA_COVER,LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_set_style_radius(mainContainer, 4,LV_PART_MAIN|LV_STATE_DEFAULT);
 
+    header = lv_obj_create(mainContainer);
+    lv_obj_set_size(header,LV_PCT(100),LV_SIZE_CONTENT);
+    lv_obj_set_layout(header, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER);
+
+    lblTitle = lv_label_create(header);
+    lv_label_set_text(lblTitle,title.c_str());
+    if (!icon.empty()) {
+        imgIcon = lv_img_create(header);
+        lv_img_set_src(imgIcon, icon.c_str());
+        lv_img_set_zoom(imgIcon,48);
+    }
 }
 
 Panel::~Panel() {
     if (mainContainer) lv_obj_del(mainContainer);
 }
 
-Column::Column(lv_obj_t *parent) :
+RollingPanel::RollingPanel(lv_obj_t *parent) :
     mainContainer(nullptr),
     currentPage(-1)
 {
@@ -40,7 +52,7 @@ Column::Column(lv_obj_t *parent) :
     if (lv_event_get_code(e) != LV_EVENT_SCROLL_END)
         return;
 
-    auto *self = static_cast<Column *>(lv_event_get_user_data(e));
+    auto *self = static_cast<RollingPanel *>(lv_event_get_user_data(e));
     lv_obj_t *obj = (lv_obj_t*)lv_event_get_target(e);
 
     const int32_t pageHeight = lv_obj_get_height(obj);
@@ -75,10 +87,6 @@ Column::Column(lv_obj_t *parent) :
      * lo scroll verso la pagina più vicina.
      */
     if (y != targetY) {
-        printf("Pagina selezionata: %d\n", page);
-
-        // callback pagina
-        // self->onPageChanged(page);
         lv_obj_scroll_to_y(
             obj,
             targetY,
@@ -140,21 +148,19 @@ Column::Column(lv_obj_t *parent) :
         page = 1;
     }
 
-    
-        printf(
-            "Pagina selezionata: %d\n",
-            page
-        );
-    
+    lv_obj_t *pageObj = lv_obj_get_child(obj, page);
+   // if (self->onPageChanged)
+    //    self->onPageChanged(pageObj);
+    printf("Pagina selezionata: %d, lv_obj_t*: %p\n", page, (void *)pageObj);
 
 }, LV_EVENT_SCROLL_END, this);
 }
 
-Column::~Column() {
+RollingPanel::~RollingPanel() {
     if (mainContainer) lv_obj_del(mainContainer);
 }
 
-void Column::setPage(int page,bool animated)
+void RollingPanel::setPage(int page,bool animated)
 {
         int32_t page_height = lv_obj_get_height(mainContainer);
 

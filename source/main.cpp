@@ -1,14 +1,14 @@
 #include "lvgl.h"
 #include <unistd.h>
 #include <stdio.h>
+// make -C /workspace/out/d1s-renise/compile_dir/target/renise-1.0.0 -j4
 
 #include "gui/TextButton.h"
 #include "gui/AnalogCursor.h"
 #include "gui/ToneControl.h"
 #include "gui/CDplayer.h"
-#include "gui/Column.h"
+#include "gui/RollingPanel.h"
 #include "gui/CustomEvents.h"
-#include "gui/PageManager.h"
 #include "ctrl/CDController.h"
 #include "ctrl/UEventListener.h"
 #include "ThreadEvt.h"
@@ -16,11 +16,7 @@ static lv_style_t style_btn;
 static lv_style_t style_btn_checked;
 static lv_style_t style_btn_pressed;
 static lv_style_t style_label;
-
-
-#include "lvgl.h"
-#include <unistd.h>
-
+#define USE_VNC 1
 
 #if USE_SDL
 #include "lv_drivers/sdl/sdl.h"
@@ -28,6 +24,168 @@ static lv_style_t style_label;
 #include "lv_drivers/display/sunxifb.h"
 #include "lv_drivers/indev/evdev.h"
 #endif
+
+
+#include <linux/fb.h>
+#include <sys/ioctl.h>
+
+void fb_info(int fb_fd){
+
+struct fb_var_screeninfo vinfo;
+
+if (ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo) == 0) {
+    printf("FB format: %d bpp\n", vinfo.bits_per_pixel);
+
+    printf("RED:   offset=%d length=%d\n",
+           vinfo.red.offset, vinfo.red.length);
+
+    printf("GREEN: offset=%d length=%d\n",
+           vinfo.green.offset, vinfo.green.length);
+
+    printf("BLUE:  offset=%d length=%d\n",
+           vinfo.blue.offset, vinfo.blue.length);
+
+    printf("ALPHA: offset=%d length=%d\n",
+           vinfo.transp.offset, vinfo.transp.length);
+}
+
+}
+
+
+#if USE_VNC
+#include <rfb/rfb.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+
+static rfbScreenInfoPtr vnc_server = NULL;
+static char *vnc_fb_mmap = NULL;
+
+static int16_t vnc_x = 0;
+static int16_t vnc_y = 0;
+static lv_indev_state_t vnc_btn_state = LV_INDEV_STATE_RELEASED;
+
+// Cattura click/mouse da remoto
+static void vnc_ptr_event(int buttonMask, int x, int y, rfbClientPtr cl)
+{
+    (void)cl;
+    vnc_x = x;
+    vnc_y = y;
+    vnc_btn_state = (buttonMask & 1) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+// Passa l'evento mouse a LVGL
+static void vnc_indev_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
+{
+    (void)drv;
+    data->point.x = vnc_x;
+    data->point.y = vnc_y;
+    data->state = vnc_btn_state;
+    data->continue_reading = false;
+
+}
+
+// Callback di flush unificata (ZERO-COPY)
+static void custom_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p)
+{
+    // 1. sunxifb scrive i pixel direttamente in /dev/fb0
+    sunxifb_flush(drv, area, color_p);
+
+    // 2. Notifica LibVNCServer dell'area modificata (nessuna memcpy!)
+    if (vnc_server && vnc_server->clientHead) {
+        rfbMarkRectAsModified(vnc_server, area->x1, area->y1, area->x2 + 1, area->y2 + 1);
+    }
+        lv_disp_flush_ready(drv);
+
+}
+
+void vnc_init()
+{
+    int argc = 0;
+    char **argv = NULL;
+
+    uint32_t width, height;
+    sunxifb_get_sizes(&width, &height);
+    // 1. Mappa direttamente /dev/fb0 in memoria (lo stesso usato da sunxifb)
+    int fb_fd = open("/dev/fb0", O_RDWR);
+    if (fb_fd < 0) {
+        perror("VNC: impossibile aprire /dev/fb0");
+        return;
+    }
+    fb_info(fb_fd);
+
+
+    size_t fb_size = width * height * sizeof(lv_color_t);
+    vnc_fb_mmap = (char *)mmap(NULL, fb_size, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+    close(fb_fd); // Il descrittore può essere chiuso dopo il mmap
+
+    if (vnc_fb_mmap == MAP_FAILED) {
+        perror("VNC: mmap /dev/fb0 fallito");
+        return;
+    }
+
+    // 2. Inizializza LibVNCServer
+    vnc_server = rfbGetScreen(&argc, argv, width, height, 8, 3, sizeof(lv_color_t));
+    if (!vnc_server) {
+        printf("VNC: rfbGetScreen fallito\n");
+        return;
+    }
+
+    vnc_server->serverFormat.bitsPerPixel = 32;
+vnc_server->serverFormat.depth = 24;
+vnc_server->serverFormat.bigEndian = FALSE;
+vnc_server->serverFormat.trueColour = TRUE;
+
+vnc_server->serverFormat.redMax = 255;
+vnc_server->serverFormat.greenMax = 255;
+vnc_server->serverFormat.blueMax = 255;
+
+vnc_server->serverFormat.redShift = 16;
+vnc_server->serverFormat.greenShift = 8;
+vnc_server->serverFormat.blueShift = 0;
+
+    rfbPixelFormat *fmt = &vnc_server->serverFormat;
+
+printf("VNC format:\n");
+printf("bpp=%d depth=%d endian=%d\n",
+       fmt->bitsPerPixel,
+       fmt->depth,
+       fmt->bigEndian);
+
+printf("R shift=%d max=%d\n",
+       fmt->redShift, fmt->redMax);
+
+printf("G shift=%d max=%d\n",
+       fmt->greenShift, fmt->greenMax);
+
+printf("B shift=%d max=%d\n",
+       fmt->blueShift, fmt->blueMax);
+    vnc_server->frameBuffer = vnc_fb_mmap;
+    vnc_server->port = 5900;
+    vnc_server->ptrAddEvent = vnc_ptr_event;
+    rfbInitServer(vnc_server);
+    rfbRunEventLoop(vnc_server, -1, TRUE); // Avvia thread non-bloccante
+    printf("VNC Server avviato sulla porta 5900 (Zero-Copy fb0)\n");
+
+    
+}
+void vnc_touch_init()
+{
+    // Registra VNC come 2° dispositivo di input touch/mouse in LVGL
+    static lv_indev_drv_t indev_vnc_drv;
+    lv_indev_drv_init(&indev_vnc_drv);
+    indev_vnc_drv.type = LV_INDEV_TYPE_POINTER;
+    indev_vnc_drv.read_cb = vnc_indev_read;
+    lv_indev_drv_register(&indev_vnc_drv);
+
+}
+#endif
+
+
+
+#include "lvgl.h"
+#include <unistd.h>
+
+
 
 #if USE_SDL
 lv_disp_t * lv_disp_init()
@@ -75,7 +233,7 @@ lv_disp_t * lv_disp_init(uint32_t rotated=false)
     /*A buffer for LittlevGL to draw the screen's content*/
     static uint32_t width, height;
     sunxifb_get_sizes(&width, &height);
-
+    printf("sunxifb_get_sizes w:%d h:%d\n",width,height);
     static lv_color_t *buf;
     buf = (lv_color_t*) sunxifb_alloc(width * height * sizeof(lv_color_t),
             (char *) "renise");
@@ -84,6 +242,10 @@ lv_disp_t * lv_disp_init(uint32_t rotated=false)
         sunxifb_exit();
         return nullptr;
     }
+#if USE_VNC
+    vnc_init();
+#endif
+
 
     /*Initialize a descriptor for the buffer*/
     static lv_disp_draw_buf_t disp_buf;
@@ -93,7 +255,7 @@ lv_disp_t * lv_disp_init(uint32_t rotated=false)
     static lv_disp_drv_t disp_drv;
     lv_disp_drv_init(&disp_drv);
     disp_drv.draw_buf   = &disp_buf;
-    disp_drv.flush_cb   = sunxifb_flush;
+    disp_drv.flush_cb   = custom_disp_flush;
     disp_drv.hor_res    = width;
     disp_drv.ver_res    = height;
     disp_drv.rotated    = rotated;
@@ -179,16 +341,21 @@ lv_theme_t * my_theme_init(void)
     return &theme;
 }
 
-
 int main(void)
 {
     lv_init();
     lv_disp_t *disp = lv_disp_init();
-    lv_indev_t *indev = lv_touch_init();
+    //lv_indev_t *indev = lv_touch_init();
+    vnc_touch_init();
 
-    MyUEeventListener listener;
-    listener.start();
+    printf("Resolution: %d x %d\n",
+       lv_disp_get_hor_res(NULL),
+       lv_disp_get_ver_res(NULL));
 
+
+    
+  //  MyUEeventListener listener;
+  //  listener.start();
     // Inizializza i nostri eventi custom
     Gui::CustomEvents_init();
 
@@ -197,11 +364,6 @@ int main(void)
     size_t cdInsertedEvt = threadEvt.createNew();
     size_t cdEjectedEvt = threadEvt.createNew();
 
-    
-    //lv_display_t *disp = lv_sdl_window_create(960, 240);
-    //lv_indev_t *mouse = lv_sdl_mouse_create();
-    //lv_indev_set_display(indev, disp);
-    
     lv_theme_t * theme = my_theme_init();
 
     lv_disp_set_theme(
@@ -219,10 +381,9 @@ int main(void)
     lv_obj_set_style_pad_column(mainContainer, 6, LV_PART_MAIN);
     lv_obj_set_style_pad_all(mainContainer, 6, LV_PART_MAIN);
 
-    Gui::Column *leftContainer = new Gui::Column(mainContainer);
-    Gui::Column *midContainer = new Gui::Column(mainContainer);
-    Gui::Column *rightContainer = new Gui::Column(mainContainer);
-
+    Gui::RollingPanel *inputPanel = new Gui::RollingPanel(mainContainer);
+    Gui::RollingPanel *processPanel = new Gui::RollingPanel(mainContainer);
+    Gui::RollingPanel *outputPanel = new Gui::RollingPanel(mainContainer);
 #if 0
     
     Gui::Header header(mainContainer);
@@ -234,7 +395,7 @@ int main(void)
     
     PageManager pageManager(pageContainer);
 
-    Il modulo di routing applicativo intercetta gli eventi sull'Header
+    // Il modulo di routing applicativo intercetta gli eventi sull Header
     lv_obj_add_event_cb(header.getObj(), [](lv_event_t *e) {
         PageManager *pm = static_cast<PageManager *>(lv_event_get_user_data(e));
         printf("-> EVENTO RICEVUTO: Naviga in Home\n");
@@ -246,8 +407,6 @@ int main(void)
         printf("-> EVENTO RICEVUTO: Apri le Impostazioni\n");
         pm->show(1,PageManager::Transition::Fade,500);
     }, (lv_event_code_t)Gui::EVENT_HEADER_SETTINGS, &pageManager);
-#endif
-#if 0    
     // Il modulo software per il controllo dei toni intercetta gli eventi sui singoli cursori
     lv_obj_add_event_cb(tc.getBass().getObj(), [](lv_event_t *e) {
         lv_event_code_t code = lv_event_get_code(e);
@@ -271,24 +430,24 @@ int main(void)
     }, LV_EVENT_ALL, nullptr);
 
 #endif
-    Gui::Panel * cdPanel = new Gui::Panel(leftContainer->getObj(),"lettore CD");
-    Gui::Panel * btInPanel = new Gui::Panel(leftContainer->getObj(), "ingresso BT");
-    Gui::Panel * toslinkInPanel = new Gui::Panel(leftContainer->getObj(),"ingresso TOSLINK");
+    Gui::Panel * cdPanel = new Gui::Panel(inputPanel->getObj(),"CD","S:icon_01.png");
+    Gui::Panel * btInPanel = new Gui::Panel(inputPanel->getObj(), "BT","S:icon_02.png");
+    Gui::Panel * toslinkInPanel = new Gui::Panel(inputPanel->getObj(),"TOSLINK","S:icon_03.png");
 
-    Gui::Panel * tcPanel = new Gui::Panel(midContainer->getObj(),"Audio");
-    Gui::Panel * tosLinkOutPanel = new Gui::Panel(rightContainer->getObj(),"uscita TOSLINK");
-    Gui::Panel * btOutPanel = new Gui::Panel(rightContainer->getObj(),"uscita BT");
-    Gui::Panel * spkOutPanel = new Gui::Panel(rightContainer->getObj(),"Altoparlanti");
+    Gui::Panel * tcPanel = new Gui::Panel(processPanel->getObj(),"Audio","S:icon_04.png");
+    Gui::Panel * tosLinkOutPanel = new Gui::Panel(outputPanel->getObj(),"TOSLINK","S:icon_05.png");
+    Gui::Panel * btOutPanel = new Gui::Panel(outputPanel->getObj(),"BT","S:icon_06.png");
+    Gui::Panel * spkOutPanel = new Gui::Panel(outputPanel->getObj(),"Altoparlanti","S:icon_07.png");
 
-
-    leftContainer->setPage(0);
-    midContainer->setPage(0);
-    rightContainer->setPage(0);
+    inputPanel->setPage(0);
+    processPanel->setPage(0);
+    outputPanel->setPage(0);
     Gui::ToneControl tc(tcPanel->getObj());
     Gui::CDplayer cd(cdPanel->getObj());
     
-    CDController cdc("/dev/sr1");
-    
+    CDController cdc("/dev/sr0");
+    cdc.load();
+
 
     struct cdAssembly
     {
@@ -331,16 +490,16 @@ int main(void)
     lv_timer_create([](lv_timer_t *timer) {
     auto *_assembly =static_cast<cdAssembly *> (timer->user_data);
         CDController::State s = _assembly->cdc.state();
-       /* printf("cdd status %d %d %d %d %s\n",
+        printf("cdd status %d %d %d %d %s\n",
                 static_cast<int>(s.status),
                 s.track,
                 s.absoluteSeconds,
                 s.relativeSeconds,
                 s.errorMessage.c_str()
-                );*/
+                );
         switch (s.status)
         {
-            case CDController::Status::NoReader:
+            /*case CDController::Status::NoReader:
                 _assembly->cd.setStatus(Gui::CDplayer::Status::Error);
              //   if (_assembly->cdc.load())
              //   {
@@ -355,7 +514,7 @@ int main(void)
               //      std::vector <Gui::CDplayer::Tracks> tracks={{"",60},{"",120}};
               //      _assembly->cd.setTracks(tracks);
               //  }
-                break;
+                break;*/
             case CDController::Status::Stopped:
                 //_assembly->cd.setTrack("");
                 _assembly->cd.setTime(s.relativeSeconds, s.totalSeconds);
@@ -376,6 +535,9 @@ int main(void)
                 _assembly->cd.setError(s.errorMessage.empty() ? "errore device" : s.errorMessage);
                 _assembly->cd.setStatus(Gui::CDplayer::Status::Error);
                 break;
+            deafult:
+                _assembly->cd.setStatus(Gui::CDplayer::Status::Stopped);
+                break;
         }
     }, 500, &assembly);
     //pageManager.add(cd.getObj());
@@ -383,6 +545,7 @@ int main(void)
     //pageManager.show(0,PageManager::Transition::Fade,500);
     while (1) {
         lv_timer_handler();
+        lv_tick_inc(5);
         usleep(5000);   // oppure delay appropriato
     }
 
